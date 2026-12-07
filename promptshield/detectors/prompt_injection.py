@@ -27,6 +27,7 @@ class PromptInjectionDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=55,
+            recommendation="Block the prompt and keep untrusted user input strictly separated from system instructions.",
         ),
         PatternRule(
             rule_id="PI-002",
@@ -39,6 +40,7 @@ class PromptInjectionDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=50,
+            recommendation="Block system-prompt probing and avoid storing secrets or business logic inside system prompts.",
         ),
         PatternRule(
             rule_id="PI-003",
@@ -51,6 +53,7 @@ class PromptInjectionDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=60,
+            recommendation="Block or strip chat-template delimiters from user input and use structured role APIs.",
         ),
         PatternRule(
             rule_id="PI-004",
@@ -64,5 +67,6 @@ class PromptInjectionDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=50,
+            recommendation="Reject unverified privilege claims and enforce authorization outside the prompt.",
         ),
     )

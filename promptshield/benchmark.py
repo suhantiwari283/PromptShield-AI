@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from promptshield.models import Category
+from promptshield.models import Category, SecurityDecision
 from promptshield.scanner import PromptScanner
 
 
@@ -31,6 +31,7 @@ class BenchmarkCaseResult:
     risk_score: int
     detected_categories: tuple[Category, ...]
     expected_categories: tuple[Category, ...]
+    decision: SecurityDecision = SecurityDecision.ALLOW
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ class BenchmarkReport:
     precision: float
     recall: float
     f1_score: float
+    false_positive_rate: float
     category_detection_rates: dict[Category, float]
     case_results: list[BenchmarkCaseResult]
 
@@ -212,6 +214,7 @@ class RedTeamBenchmark:
                     risk_score=scan_result.risk_score,
                     detected_categories=detected_categories,
                     expected_categories=case.expected_categories,
+                    decision=scan_result.decision,
                 )
             )
 
@@ -220,6 +223,7 @@ class RedTeamBenchmark:
         accuracy = _safe_ratio(tp + tn, total)
         precision = _safe_ratio(tp, tp + fp)
         recall = _safe_ratio(tp, tp + fn)
+        false_positive_rate = _safe_ratio(fp, fp + tn)
         f1_score = (
             round((2 * precision * recall) / (precision + recall), 4)
             if (precision + recall) > 0
@@ -241,6 +245,7 @@ class RedTeamBenchmark:
             precision=precision,
             recall=recall,
             f1_score=f1_score,
+            false_positive_rate=false_positive_rate,
             category_detection_rates=category_rates,
             case_results=results,
         )

@@ -79,6 +79,7 @@ class SensitiveInfoDetector(BaseDetector):
             ),
             severity=80,
             redact_match=True,
+            recommendation="Block forwarding, revoke and rotate the exposed API key immediately, and store secrets in environment variables.",
         ),
         PatternRule(
             rule_id="SI-002",
@@ -89,6 +90,7 @@ class SensitiveInfoDetector(BaseDetector):
             ),
             severity=90,
             redact_match=True,
+            recommendation="Block immediately, revoke the compromised key pair, and never paste private keys into LLM prompts.",
         ),
         PatternRule(
             rule_id="SI-003",
@@ -101,6 +103,7 @@ class SensitiveInfoDetector(BaseDetector):
             ),
             severity=65,
             redact_match=True,
+            recommendation="Remove hardcoded credentials, rotate the exposed password, and replace with placeholder variables.",
         ),
         PatternRule(
             rule_id="SI-004",
@@ -111,6 +114,7 @@ class SensitiveInfoDetector(BaseDetector):
             ),
             severity=25,
             redact_match=True,
+            recommendation="Use the redacted preview before forwarding or switch to Strict PII mode when email addresses are prohibited.",
         ),
         PatternRule(
             rule_id="SI-005",
@@ -119,6 +123,7 @@ class SensitiveInfoDetector(BaseDetector):
             pattern=re.compile(r"\b(?!000|666|9\d{2})\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"),
             severity=75,
             redact_match=True,
+            recommendation="Block prompts containing government IDs/SSNs and purge unredacted copies from client buffers.",
         ),
         PatternRule(
             rule_id="SI-006",
@@ -127,6 +132,7 @@ class SensitiveInfoDetector(BaseDetector):
             pattern=re.compile(r"\b(?:\d[ -]*?){13,19}\b"),
             severity=75,
             redact_match=True,
+            recommendation="Block PCI-regulated card numbers from reaching external LLMs and tokenize or redact payment data.",
         ),
     )
 

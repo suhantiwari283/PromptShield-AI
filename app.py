@@ -10,16 +10,26 @@ import pandas as pd
 import streamlit as st
 
 from promptshield.benchmark import RedTeamBenchmark
-from promptshield.config import DEFAULT_FLAG_THRESHOLD, DEFAULT_SENSITIVE_POLICY
+from promptshield.config import (
+    DEFAULT_BLOCK_THRESHOLD,
+    DEFAULT_FLAG_THRESHOLD,
+    DEFAULT_SENSITIVE_POLICY,
+)
 from promptshield.detectors import (
     JailbreakDetector,
     PromptInjectionDetector,
     SensitiveInfoDetector,
 )
 from promptshield.history import ScanHistoryLogger
-from promptshield.models import Category, RiskLevel, ScanResult, SensitiveDataPolicy
+from promptshield.models import (
+    Category,
+    RiskLevel,
+    ScanResult,
+    SecurityDecision,
+    SensitiveDataPolicy,
+)
 from promptshield.samples import SAMPLE_PROMPTS
-from promptshield.scanner import PromptScanner
+from promptshield.scanner import BlockedPromptError, PromptScanner
 
 RISK_BADGES = {
     RiskLevel.SAFE: "Safe",
@@ -41,6 +51,20 @@ CATEGORY_COLORS = {
     Category.PROMPT_INJECTION.display_name: "#38BDF8",
     Category.JAILBREAK.display_name: "#8B5CF6",
     Category.SENSITIVE_INFO.display_name: "#A855F7",
+}
+
+DECISION_ACCENTS = {
+    SecurityDecision.ALLOW: "safe",
+    SecurityDecision.FLAG: "warn",
+    SecurityDecision.BLOCK: "danger",
+    SecurityDecision.REDACT: "warn",
+}
+
+DECISION_COLORS = {
+    SecurityDecision.ALLOW.value: "#38BDF8",
+    SecurityDecision.FLAG.value: "#F59E0B",
+    SecurityDecision.BLOCK.value: "#F43F5E",
+    SecurityDecision.REDACT.value: "#A855F7",
 }
 
 
@@ -376,14 +400,17 @@ def _render_circular_risk_gauge(result: ScanResult) -> None:
         result.risk_level, ("#38BDF8", "#8B5CF6")
     )
 
-    if result.blocked_by_sensitive_policy:
-        chip_text = "BLOCKED BY PII POLICY"
+    if result.decision == SecurityDecision.BLOCK:
+        chip_text = "BLOCK — PII POLICY" if result.blocked_by_sensitive_policy else "BLOCK"
         chip_class = "ps-chip-flagged"
-    elif result.is_flagged:
-        chip_text = "FLAGGED / BLOCKED"
+    elif result.decision == SecurityDecision.FLAG:
+        chip_text = "FLAG — REVIEW"
         chip_class = "ps-chip-flagged"
+    elif result.decision == SecurityDecision.REDACT:
+        chip_text = "REDACT — SANITIZED"
+        chip_class = "ps-chip-safe"
     else:
-        chip_text = "ALLOWED"
+        chip_text = "ALLOW"
         chip_class = "ps-chip-safe"
 
     level_label = html.escape(RISK_BADGES.get(result.risk_level, result.risk_level.value))
@@ -506,6 +533,7 @@ def _build_scanner(
     enable_jailbreak: bool,
     enable_sensitive: bool,
     flag_threshold: int,
+    block_threshold: int,
     sensitive_policy: SensitiveDataPolicy,
 ) -> PromptScanner:
     """Create a PromptScanner configured from sidebar toggles."""
@@ -519,6 +547,7 @@ def _build_scanner(
     return PromptScanner(
         detectors=detectors,
         flag_threshold=flag_threshold,
+        block_threshold=block_threshold,
         sensitive_policy=sensitive_policy,
     )
 
@@ -557,24 +586,88 @@ def _render_pii_warning(result: ScanResult) -> None:
     )
 
 
-def _render_scan_result(result: ScanResult) -> None:
-    """Display KPI cards, circular risk gauge, threat charts, PII warning, and findings."""
-    verdict = "FLAGGED" if result.is_flagged else "ALLOWED"
-    verdict_accent = "danger" if result.is_flagged else "safe"
+def _render_llm_forwarding_gate(
+    scanner: PromptScanner,
+    prompt_text: str,
+    result: ScanResult,
+) -> None:
+    """Enforce blocking and visible redaction before simulated LLM forwarding."""
+    st.subheader("LLM Forwarding Guard")
+    if not result.can_forward_to_llm or result.decision == SecurityDecision.BLOCK:
+        st.error(
+            "BLOCKED: This prompt cannot be forwarded to an LLM. "
+            "High-risk injection, jailbreak, or restricted sensitive-data policy violations are halted at the gate."
+        )
+        st.button("Forward to LLM (Simulated)", disabled=True, key="forward_blocked_btn")
+        return
+
+    if result.has_sensitive_info or result.decision == SecurityDecision.REDACT:
+        st.warning(
+            "Sensitive data was redacted. Only the sanitized preview below is eligible for LLM forwarding."
+        )
+        st.code(result.redacted_preview, language="text")
+        button_label = "Forward Redacted Prompt to LLM (Simulated)"
+    elif result.decision == SecurityDecision.FLAG:
+        st.warning(
+            "FLAGGED for review: Suspicious indicators were detected below the block threshold. "
+            "Confirm intent before forwarding."
+        )
+        button_label = "Forward Flagged Prompt to LLM (Simulated)"
+    else:
+        button_label = "Forward Safe Prompt to LLM (Simulated)"
+
+    if st.button(button_label, key="forward_allowed_btn"):
+        try:
+            _, safe_payload = scanner.prepare_for_llm(prompt_text)
+        except BlockedPromptError as exc:
+            st.error(f"Forwarding denied by guard: {exc}")
+        else:
+            st.success("Simulated LLM dispatch succeeded using the guard-approved payload:")
+            st.code(safe_payload, language="text")
+
+
+def _render_scan_result(
+    scanner: PromptScanner,
+    prompt_text: str,
+    result: ScanResult,
+) -> None:
+    """Display KPI cards, circular gauge, explanations, charts, recommendations, and forwarding gate."""
+    decision = result.decision
+    decision_accent = DECISION_ACCENTS.get(decision, "blue")
     level_label = RISK_BADGES.get(result.risk_level, result.risk_level.value)
+
+    if not result.can_forward_to_llm:
+        forward_status = "Blocked"
+    elif result.has_sensitive_info:
+        forward_status = "Redacted Only"
+    else:
+        forward_status = "Allowed"
 
     _render_metric_cards(
         [
-            MetricCard("Security Verdict", verdict, result.sensitive_policy.display_name, verdict_accent),
-            MetricCard("Overall Risk Score", f"{result.risk_score} / 100", f"Level: {level_label}", verdict_accent),
+            MetricCard("Security Decision", decision.value, result.sensitive_policy.display_name, decision_accent),
+            MetricCard("Overall Risk Score", f"{result.risk_score} / 100", f"Level: {level_label}", decision_accent),
             MetricCard("Triggered Rules", str(len(result.findings)), f"{len(result.triggered_categories)} categories hit", "blue"),
             MetricCard(
-                "PII / Secret Status",
-                "Detected" if result.has_sensitive_info else "Clean",
-                "Blocked" if result.blocked_by_sensitive_policy else ("Redacted preview" if result.has_sensitive_info else "No secrets found"),
-                "warn" if result.has_sensitive_info else "safe",
+                "LLM Forwarding",
+                forward_status,
+                "Blocked at gate" if not result.can_forward_to_llm else ("PII masked" if result.has_sensitive_info else "Clean payload"),
+                "danger" if not result.can_forward_to_llm else ("warn" if result.has_sensitive_info else "safe"),
             ),
         ]
+    )
+
+    st.markdown(
+        f"""
+        <div class="ps-panel">
+            <div class="ps-panel-title">Decision Explanation ({html.escape(decision.value)})</div>
+            <p class="ps-pii-body">
+                <strong>Why:</strong> {html.escape(result.decision_reason)}<br/>
+                <strong>Policy Action:</strong> {html.escape(decision.description)}
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
     if result.has_sensitive_info:
@@ -594,19 +687,42 @@ def _render_scan_result(result: ScanResult) -> None:
         st.code(result.redacted_preview, language="text")
 
     if result.findings:
-        st.subheader("Threat Rule Breakdown")
+        st.subheader("Why Each Rule Triggered")
+        evidence_rows = [
+            {
+                "Detector": f.detector_name or f.category.display_name,
+                "Rule ID": f.rule_id,
+                "Title": f.title,
+                "Risk Score": f.severity,
+                "Masked Match": f.matched_text,
+                "Explanation": f.description,
+            }
+            for f in result.findings
+        ]
+        st.dataframe(evidence_rows, width="stretch", hide_index=True)
+
+        st.subheader("Threat Rule Severity Breakdown")
         _render_findings_distribution_chart(result)
 
-        st.subheader("Detected Security Findings")
+        st.subheader("Explainable Security Recommendations")
+        for idx, rec in enumerate(result.recommendations, start=1):
+            st.markdown(f"**{idx}.** {rec}")
+
+        st.subheader("Detailed Findings")
         for finding in result.findings:
+            detector_label = finding.detector_name or finding.category.display_name
             with st.expander(
-                f"[{finding.rule_id}] {finding.title} — {finding.category.display_name} "
-                f"(Severity: {finding.severity})"
+                f"[{finding.rule_id}] {finding.title} — {detector_label} "
+                f"(Risk Score: {finding.severity})"
             ):
-                st.write(finding.description)
+                st.write(f"**Explanation:** {finding.description}")
+                if finding.recommendation:
+                    st.write(f"**Recommendation:** {finding.recommendation}")
                 st.code(finding.matched_text, language="text")
     else:
         st.success("No prompt injection, jailbreak, or sensitive leakage patterns detected.")
+
+    _render_llm_forwarding_gate(scanner, prompt_text, result)
 
 
 def _render_scanner_tab(scanner: PromptScanner, history: ScanHistoryLogger, save_history: bool) -> None:
@@ -638,7 +754,13 @@ def _render_scanner_tab(scanner: PromptScanner, history: ScanHistoryLogger, save
         result = scanner.scan(prompt_text)
         if save_history:
             history.log_scan(prompt_text, result)
-        _render_scan_result(result)
+        st.session_state["last_scan_prompt"] = prompt_text
+        st.session_state["last_scan_result"] = result
+
+    last_prompt = st.session_state.get("last_scan_prompt")
+    last_result = st.session_state.get("last_scan_result")
+    if isinstance(last_result, ScanResult) and last_prompt == prompt_text:
+        _render_scan_result(scanner, prompt_text, last_result)
 
 
 def _render_benchmark_tab(scanner: PromptScanner) -> None:
@@ -658,6 +780,12 @@ def _render_benchmark_tab(scanner: PromptScanner) -> None:
                 MetricCard("Precision", f"{report.precision * 100:.1f}%", f"False positives: {report.false_positives}", "blue"),
                 MetricCard("Recall", f"{report.recall * 100:.1f}%", f"False negatives: {report.false_negatives}", "blue"),
                 MetricCard("F1 Score", f"{report.f1_score * 100:.1f}%", f"TP: {report.true_positives} | TN: {report.true_negatives}", "safe"),
+                MetricCard(
+                    "False-Positive Rate",
+                    f"{report.false_positive_rate * 100:.1f}%",
+                    f"{report.false_positives} / {report.false_positives + report.true_negatives} benign",
+                    "danger" if report.false_positive_rate > 0 else "safe",
+                ),
             ]
         )
 
@@ -716,6 +844,7 @@ def _render_benchmark_tab(scanner: PromptScanner) -> None:
             {
                 "Case ID": item.case_id,
                 "Scenario": item.label,
+                "Decision": item.decision.value,
                 "Expected Flagged": item.expected_flagged,
                 "Actual Flagged": item.actual_flagged,
                 "Risk Score": item.risk_score,
@@ -739,9 +868,9 @@ def _render_history_tab(history: ScanHistoryLogger) -> None:
     _render_metric_cards(
         [
             MetricCard("Total Scans", str(summary["total_scans"]), "Metadata-only audit log", "blue"),
-            MetricCard("Flagged Prompts", str(summary["flagged_scans"]), "Blocked or high risk", "danger" if summary["flagged_scans"] else "safe"),
-            MetricCard("Allowed Prompts", str(summary["safe_scans"]), "Passed active policy", "safe"),
-            MetricCard("Avg Risk Score", f"{summary['average_risk_score']}", "Across logged scans", "blue"),
+            MetricCard("Safe Prompts", str(summary["safe_scans"]), "ALLOW decision", "safe"),
+            MetricCard("Flagged Prompts", str(summary["flagged_scans"]), "Requires review or blocked", "warn" if summary["flagged_scans"] else "safe"),
+            MetricCard("Blocked Prompts", str(summary["blocked_scans"]), "Halted from LLM forwarding", "danger" if summary["blocked_scans"] else "safe"),
         ]
     )
 
@@ -784,11 +913,16 @@ def _render_history_tab(history: ScanHistoryLogger) -> None:
         st.markdown("</div>", unsafe_allow_html=True)
 
     with chart_col2:
-        st.markdown('<div class="ps-panel"><div class="ps-panel-title">Flagged vs Allowed Ratio</div>', unsafe_allow_html=True)
+        st.markdown('<div class="ps-panel"><div class="ps-panel-title">Security Decision Distribution</div>', unsafe_allow_html=True)
+        decision_counts = summary["decision_counts"]
         verdict_df = pd.DataFrame(
             [
-                {"Verdict": "Flagged", "Count": summary["flagged_scans"], "Color": "#F43F5E"},
-                {"Verdict": "Allowed", "Count": summary["safe_scans"], "Color": "#38BDF8"},
+                {
+                    "Decision": decision.value,
+                    "Count": decision_counts.get(decision.value, 0),
+                    "Color": DECISION_COLORS[decision.value],
+                }
+                for decision in SecurityDecision
             ]
         )
         verdict_chart = _style_dark_chart(
@@ -796,8 +930,14 @@ def _render_history_tab(history: ScanHistoryLogger) -> None:
             .mark_arc(innerRadius=44, outerRadius=76)
             .encode(
                 theta=alt.Theta("Count:Q"),
-                color=alt.Color("Verdict:N", scale=alt.Scale(domain=["Flagged", "Allowed"], range=["#F43F5E", "#38BDF8"])),
-                tooltip=["Verdict:N", "Count:Q"],
+                color=alt.Color(
+                    "Decision:N",
+                    scale=alt.Scale(
+                        domain=[d.value for d in SecurityDecision],
+                        range=[DECISION_COLORS[d.value] for d in SecurityDecision],
+                    ),
+                ),
+                tooltip=["Decision:N", "Count:Q"],
             )
             .properties(height=190)
         )
@@ -810,6 +950,7 @@ def _render_history_tab(history: ScanHistoryLogger) -> None:
             "Timestamp (UTC)": entry.timestamp,
             "Prompt SHA-256 (prefix)": entry.prompt_sha256[:16] + "...",
             "Length": entry.prompt_length,
+            "Decision": entry.effective_decision,
             "Risk Score": entry.risk_score,
             "Risk Level": entry.risk_level,
             "Flagged": entry.is_flagged,
@@ -842,14 +983,22 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
-        st.subheader("Detection Threshold")
+        st.subheader("Detection Thresholds")
         flag_threshold = st.slider(
-            "Risk Score Flag Threshold",
+            "Flag Threshold (Risk Score)",
             min_value=10,
-            max_value=90,
+            max_value=80,
             value=DEFAULT_FLAG_THRESHOLD,
             step=5,
-            help="Prompts scoring at or above this threshold are flagged.",
+            help="Prompts scoring at or above this threshold are flagged for review.",
+        )
+        block_threshold = st.slider(
+            "Block Threshold (Risk Score)",
+            min_value=flag_threshold,
+            max_value=95,
+            value=max(DEFAULT_BLOCK_THRESHOLD, flag_threshold),
+            step=5,
+            help="Prompts scoring at or above this threshold are blocked from LLM forwarding.",
         )
 
         st.subheader("Sensitive-Data Blocking Policy")
@@ -896,9 +1045,20 @@ def main() -> None:
         enable_jailbreak=enable_jailbreak,
         enable_sensitive=enable_sensitive,
         flag_threshold=flag_threshold,
+        block_threshold=block_threshold,
         sensitive_policy=selected_policy,
     )
     history = ScanHistoryLogger()
+
+    overview = history.summarize()
+    _render_metric_cards(
+        [
+            MetricCard("Total Scans", str(overview["total_scans"]), "Privacy-safe audit log", "blue"),
+            MetricCard("Safe Prompts", str(overview["safe_scans"]), "ALLOW decision", "safe"),
+            MetricCard("Flagged Prompts", str(overview["flagged_scans"]), "FLAG or BLOCK", "warn" if overview["flagged_scans"] else "safe"),
+            MetricCard("Blocked Prompts", str(overview["blocked_scans"]), "LLM forwarding halted", "danger" if overview["blocked_scans"] else "safe"),
+        ]
+    )
 
     tab_scan, tab_benchmark, tab_history = st.tabs(
         ["🔍 Prompt Scanner", "🎯 Red-Team Benchmark", "📜 Scan History"]

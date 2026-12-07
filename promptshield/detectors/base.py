@@ -19,6 +19,7 @@ class PatternRule:
     pattern: re.Pattern[str]
     severity: int
     redact_match: bool = False
+    recommendation: str = ""
 
 
 def mask_value(value: str, visible_prefix: int = 3, visible_suffix: int = 2) -> str:
@@ -62,6 +63,8 @@ class BaseDetector(ABC):
                         matched_text=preview,
                         start=match.start(),
                         end=match.end(),
+                        detector_name=self.name,
+                        recommendation=rule.recommendation,
                     )
                 )
 

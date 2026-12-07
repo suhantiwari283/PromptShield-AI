@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from promptshield.config import DEFAULT_HISTORY_PATH
-from promptshield.models import ScanResult
+from promptshield.models import ScanResult, SecurityDecision
 
 
 def hash_prompt(prompt: str) -> str:
@@ -32,6 +32,14 @@ class HistoryEntry:
     rule_ids: list[str]
     finding_count: int
     sensitive_policy: str = "balanced"
+    decision: str = ""
+
+    @property
+    def effective_decision(self) -> str:
+        """Return stored decision or infer it safely for legacy log lines."""
+        if self.decision:
+            return self.decision
+        return SecurityDecision.BLOCK.value if self.is_flagged else SecurityDecision.ALLOW.value
 
 
 class ScanHistoryLogger:
@@ -56,6 +64,7 @@ class ScanHistoryLogger:
             rule_ids=rule_ids,
             finding_count=len(result.findings),
             sensitive_policy=result.sensitive_policy.value,
+            decision=result.decision.value,
         )
 
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,16 +95,28 @@ class ScanHistoryLogger:
         """Compute aggregate statistics over all stored scan entries."""
         entries = self.load_entries()
         total = len(entries)
+        empty_decisions = {decision.value: 0 for decision in SecurityDecision}
         if total == 0:
             return {
                 "total_scans": 0,
                 "flagged_scans": 0,
+                "blocked_scans": 0,
+                "redacted_scans": 0,
                 "safe_scans": 0,
                 "average_risk_score": 0.0,
                 "category_counts": {},
+                "decision_counts": empty_decisions,
             }
 
+        decision_counts = dict(empty_decisions)
+        for entry in entries:
+            dec = entry.effective_decision
+            decision_counts[dec] = decision_counts.get(dec, 0) + 1
+
         flagged = sum(1 for entry in entries if entry.is_flagged)
+        blocked = decision_counts.get(SecurityDecision.BLOCK.value, 0)
+        redacted = decision_counts.get(SecurityDecision.REDACT.value, 0)
+        safe_allowed = decision_counts.get(SecurityDecision.ALLOW.value, 0)
         avg_score = round(sum(entry.risk_score for entry in entries) / total, 1)
         category_counts: dict[str, int] = {}
         for entry in entries:
@@ -105,9 +126,12 @@ class ScanHistoryLogger:
         return {
             "total_scans": total,
             "flagged_scans": flagged,
-            "safe_scans": total - flagged,
+            "blocked_scans": blocked,
+            "redacted_scans": redacted,
+            "safe_scans": safe_allowed,
             "average_risk_score": avg_score,
             "category_counts": category_counts,
+            "decision_counts": decision_counts,
         }
 
     def clear(self) -> None:

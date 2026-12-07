@@ -7,6 +7,7 @@ from pathlib import Path
 from promptshield.models import RiskLevel, SensitiveDataPolicy
 
 DEFAULT_FLAG_THRESHOLD = 30
+DEFAULT_BLOCK_THRESHOLD = 50
 DEFAULT_HISTORY_PATH = Path("logs/scan_history.jsonl")
 DEFAULT_SENSITIVE_POLICY = SensitiveDataPolicy.BALANCED
 

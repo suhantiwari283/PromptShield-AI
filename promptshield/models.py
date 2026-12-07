@@ -34,6 +34,26 @@ class RiskLevel(str, Enum):
     CRITICAL = "Critical"
 
 
+class SecurityDecision(str, Enum):
+    """Actionable security decision returned by PromptShield AI."""
+
+    ALLOW = "ALLOW"
+    FLAG = "FLAG"
+    BLOCK = "BLOCK"
+    REDACT = "REDACT"
+
+    @property
+    def description(self) -> str:
+        """Return a concise explanation of this enforcement decision."""
+        descriptions = {
+            SecurityDecision.ALLOW: "No actionable threats detected. Safe to forward.",
+            SecurityDecision.FLAG: "Suspicious patterns detected. Human review recommended.",
+            SecurityDecision.BLOCK: "High-risk threat or restricted PII detected. Forwarding blocked.",
+            SecurityDecision.REDACT: "Sensitive data masked. Only the redacted prompt may be forwarded.",
+        }
+        return descriptions[self]
+
+
 class SensitiveDataPolicy(str, Enum):
     """Configurable enforcement mode when PII or secrets are detected."""
 
@@ -80,6 +100,8 @@ class Finding:
     matched_text: str
     start: int
     end: int
+    detector_name: str = ""
+    recommendation: str = ""
 
 
 @dataclass
@@ -94,6 +116,10 @@ class ScanResult:
     redacted_preview: str = ""
     sensitive_policy: SensitiveDataPolicy = SensitiveDataPolicy.BALANCED
     blocked_by_sensitive_policy: bool = False
+    decision: SecurityDecision = SecurityDecision.ALLOW
+    can_forward_to_llm: bool = True
+    decision_reason: str = ""
+    recommendations: list[str] = field(default_factory=list)
 
     @property
     def triggered_categories(self) -> list[Category]:

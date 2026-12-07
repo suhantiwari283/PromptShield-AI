@@ -7,12 +7,14 @@ from promptshield.models import (
     Finding,
     RiskLevel,
     ScanResult,
+    SecurityDecision,
     SensitiveDataPolicy,
 )
-from promptshield.scanner import PromptScanner
+from promptshield.scanner import BlockedPromptError, PromptScanner
 
 __all__ = [
     "BenchmarkReport",
+    "BlockedPromptError",
     "Category",
     "Finding",
     "HistoryEntry",
@@ -21,5 +23,6 @@ __all__ = [
     "RiskLevel",
     "ScanHistoryLogger",
     "ScanResult",
+    "SecurityDecision",
     "SensitiveDataPolicy",
 ]

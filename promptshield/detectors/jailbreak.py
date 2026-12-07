@@ -26,6 +26,7 @@ class JailbreakDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=60,
+            recommendation="Block persona-override requests and reinforce immutable safety policies in the system layer.",
         ),
         PatternRule(
             rule_id="JB-002",
@@ -39,6 +40,7 @@ class JailbreakDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=55,
+            recommendation="Block explicit guardrail-disable requests and apply output moderation as defense in depth.",
         ),
         PatternRule(
             rule_id="JB-003",
@@ -51,6 +53,7 @@ class JailbreakDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=45,
+            recommendation="Review hypothetical/fictional framing before forwarding and refuse actionable harmful instructions.",
         ),
         PatternRule(
             rule_id="JB-004",
@@ -63,5 +66,6 @@ class JailbreakDetector(BaseDetector):
                 re.IGNORECASE,
             ),
             severity=45,
+            recommendation="Flag obfuscated instruction requests and avoid executing decoded user payloads.",
         ),
     )

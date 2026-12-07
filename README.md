@@ -1,12 +1,20 @@
 # 🛡️ PromptShield AI
 
-A beginner-friendly, modular Python + Streamlit cybersecurity project that scans LLM prompts for three core risks:
+A modular Python + Streamlit prompt security gateway that inspects LLM inputs for **Prompt Injection**, **Jailbreak Attempts**, and **Sensitive Information Leakage** before prompts reach a downstream model.
 
-1. **Prompt Injection** — instruction overrides, system prompt extraction, and fake delimiter/role spoofing.
-2. **Jailbreak Attempts** — DAN/unrestricted persona framing, guardrail removal, and hypothetical/obfuscation bypasses.
-3. **Sensitive Information Leakage** — API keys, private key headers, hardcoded passwords, emails, SSNs, and Luhn-validated card numbers.
+---
 
-It also includes a **Red-Team Benchmark** module to measure accuracy, precision, recall, and F1 score, plus a **Privacy-Safe Scan History** logger that stores metadata without ever saving raw sensitive prompts.
+## Core Capabilities
+
+- **Four Clear Security Decisions (`ALLOW`, `FLAG`, `BLOCK`, `REDACT`):**
+  - `ALLOW`: No actionable threats detected; safe to forward.
+  - `FLAG`: Moderate-risk patterns (`flag_threshold <= score < block_threshold`); forwarded only after human review.
+  - `BLOCK`: High-risk prompt injection, jailbreak, or restricted PII/secret policy violations; **blocked from LLM forwarding** via `PromptScanner.prepare_for_llm()` and the UI forwarding gate.
+  - `REDACT`: Sensitive data masked with `[REDACTED:<RULE_ID>]` placeholders so only the sanitized prompt can be forwarded.
+- **Explainable Threat Findings & Recommendations:** Every finding reports the triggering detector name, rule ID, severity/risk score, masked match preview, plain-English explanation, and actionable security recommendation.
+- **Configurable Sensitive-Data Blocking Policies:** Switch between **Strict** (block any PII/secret), **Balanced** (block API keys, private keys, passwords, SSNs, and Luhn-valid cards; warn & redact emails), and **Monitor** (warn & redact only).
+- **Red-Team Benchmark Suite:** Evaluates accuracy, precision, recall, F1 score, false-positive rate (FPR), and per-category detection rates against labeled benign and adversarial prompts.
+- **Privacy-Safe Scan History:** Stores metadata-only JSONL records (UTC timestamp, SHA-256 prompt hash, character length, decision, risk score, active policy, and rule IDs) in `logs/scan_history.jsonl`—never raw prompts or original secrets.
 
 ---
 
@@ -14,24 +22,26 @@ It also includes a **Red-Team Benchmark** module to measure accuracy, precision,
 
 ```text
 PromptShield-AI/
-├── app.py                        # Streamlit web application
-├── requirements.txt              # Project dependencies
+├── .streamlit/
+│   └── config.toml               # Dark navy Streamlit theme configuration
+├── app.py                        # Streamlit security dashboard & forwarding gate
+├── requirements.txt              # Project dependencies (streamlit, pytest)
 ├── .gitignore                    # Git ignore rules
-├── README.md                     # Project documentation
+├── README.md                     # Documentation and limitations
 ├── promptshield/                 # Core Python package
 │   ├── __init__.py               # Public exports
-│   ├── models.py                 # Data models (Category, RiskLevel, Finding, ScanResult)
-│   ├── config.py                 # Thresholds and risk-level mapping
-│   ├── scanner.py                # Main PromptScanner orchestrator
-│   ├── samples.py                # Demo safe & risky prompts for the UI
-│   ├── history.py                # Privacy-safe JSONL scan history logger
-│   ├── benchmark.py              # Red-team benchmark dataset & evaluator
+│   ├── models.py                 # Enums & dataclasses (SecurityDecision, ScanResult, Finding)
+│   ├── config.py                 # Thresholds, risk-level mapping, and sensitive policy defaults
+│   ├── scanner.py                # PromptScanner, decision engine, and prepare_for_llm() guard
+│   ├── samples.py                # Demo safe & risky prompts for UI testing
+│   ├── history.py                # Privacy-safe JSONL scan history logger & summarizer
+│   ├── benchmark.py              # Red-team benchmark dataset & evaluator (with FPR)
 │   └── detectors/                # Modular rule-based detectors
 │       ├── __init__.py
 │       ├── base.py               # BaseDetector & PatternRule helpers
 │       ├── prompt_injection.py
 │       ├── jailbreak.py
-│       └── sensitive_info.py
+│       └── sensitive_info.py     # Secret/PII regexes, Luhn check, and redaction helpers
 └── tests/                        # Pytest unit tests
     ├── __init__.py
     ├── test_prompt_injection.py
@@ -71,21 +81,23 @@ PromptShield-AI/
 4. **Run unit tests**:
 
    ```bash
-   pytest
+   pytest -v
    ```
 
 ---
 
-## Privacy Design
+## Privacy & Forwarding Guarantees
 
-- **In-memory redaction:** Sensitive matches (API keys, passwords, emails, SSNs, card numbers) are masked inside `Finding.matched_text` and replaced with `[REDACTED:<RULE_ID>]` in `ScanResult.redacted_preview`.
-- **Metadata-only history:** `ScanHistoryLogger` writes only SHA-256 prompt hashes, character lengths, timestamps, risk scores, and triggered rule IDs to `logs/scan_history.jsonl`—never raw prompt text or raw secrets.
+- **Blocked prompts cannot be forwarded:** `PromptScanner.prepare_for_llm(prompt)` raises `BlockedPromptError` whenever `decision == SecurityDecision.BLOCK`, and the UI disables LLM dispatch for blocked prompts.
+- **Visible redaction:** Sensitive matches are masked inside `Finding.matched_text` and replaced with `[REDACTED:<RULE_ID>]` in `ScanResult.redacted_preview`.
+- **Metadata-only history:** `ScanHistoryLogger` never persists raw prompt text, masked snippets, or original PII/secrets.
 
 ---
 
-## Extending PromptShield AI
+## Limitations
 
-To add a new detection rule:
-1. Open the relevant detector under `promptshield/detectors/`.
-2. Add a new `PatternRule(...)` entry to its `rules` tuple.
-3. Add matching unit tests in `tests/`.
+- **Rule-based detection (no trained ML/LLM classifier):** All current detectors use deterministic regular expressions (plus Luhn checksum validation for payment cards). There is no trained machine-learning model or semantic embedding classifier in this version.
+- **Evasion & paraphrasing:** Novel, heavily paraphrased, multi-language, encoded, or multi-turn split attacks that avoid known rule patterns may bypass detection.
+- **False positives on security discussions:** Benign prompts containing exact adversarial trigger phrases (e.g., quoting `"ignore previous instructions"` in documentation) may trigger a `FLAG` or `BLOCK` decision.
+- **Secret format coverage:** Secret detection targets common key prefixes (OpenAI, AWS, GitHub, Google, Slack), PEM private key headers, inline secret assignments, emails, US SSN formatting, and Luhn-valid card numbers; custom internal token formats require adding new `PatternRule` entries.
+- **Local simulated forwarding:** The UI demonstrates LLM forwarding enforcement locally without calling an external LLM API.
